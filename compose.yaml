@@ -1,0 +1,153 @@
+# The whole system: `docker compose up`. Every setting has a default, so no .env is needed;
+# see .env.example for what can be overridden.
+
+name: competitorpulse
+
+x-backend: &backend
+  build: ./backend
+  image: competitorpulse-backend
+  environment:
+    # Built from the db service's settings on purpose: a DATABASE_URL in the caller's shell,
+    # meant for host-side development, must not reach the containers.
+    DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-competitorpulse}:${POSTGRES_PASSWORD:-competitorpulse}@db:5432/${POSTGRES_DB:-competitorpulse}
+    SOURCE_BASE_URL: ${SOURCE_BASE_URL:-http://listing-source:4002}
+    POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-30}
+    SOURCE_MAX_RPS: ${SOURCE_MAX_RPS:-5}
+    SOURCE_TIMEOUT_SECONDS: ${SOURCE_TIMEOUT_SECONDS:-10}
+    POLL_MAX_CONCURRENCY: ${POLL_MAX_CONCURRENCY:-50}
+    POLL_RETRY_BASE_SECONDS: ${POLL_RETRY_BASE_SECONDS:-30}
+    LLM_BASE_URL: ${LLM_BASE_URL:-http://mock-llm:4001/v1}
+    LLM_API_KEY: ${LLM_API_KEY:-mock-key}
+    LLM_MODEL: ${LLM_MODEL:-mock-llm}
+    LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-15}
+    LLM_MAX_ATTEMPTS: ${LLM_MAX_ATTEMPTS:-3}
+    LLM_DAILY_CALL_CAP: ${LLM_DAILY_CALL_CAP:-2000}
+    LLM_MAX_CONCURRENCY: ${LLM_MAX_CONCURRENCY:-4}
+    SUMMARY_MAX_AGE_HOURS: ${SUMMARY_MAX_AGE_HOURS:-24}
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-competitorpulse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-competitorpulse}
+      POSTGRES_DB: ${POSTGRES_DB:-competitorpulse}
+    # PostgreSQL 18 images keep the cluster under a versioned directory below this path.
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 30s
+      start_interval: 1s
+    restart: unless-stopped
+
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *backend
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "${API_PORT:-8000}:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+      start_interval: 1s
+    restart: unless-stopped
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "competitorpulse.worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # The poller and the summariser each give in-flight work 10 seconds to finish on SIGTERM.
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  web:
+    build: ./frontend
+    image: competitorpulse-web
+    depends_on:
+      api:
+        condition: service_started
+    ports:
+      - "${WEB_PORT:-3000}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+    restart: unless-stopped
+
+  # The provided helpers, run unmodified from read-only mounts.
+  listing-source:
+    image: node:26-alpine
+    command: ["node", "/app/listing-source-server.mjs"]
+    user: node
+    volumes:
+      - ./files/listing-source:/app:ro
+    ports:
+      - "${LISTING_SOURCE_PORT:-4002}:4002"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4002/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+    restart: unless-stopped
+
+  mock-llm:
+    image: python:3.14-alpine
+    command: ["python", "/app/mock-llm-server.py"]
+    user: nobody
+    environment:
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./files/mock-llm:/app:ro
+    ports:
+      - "${MOCK_LLM_PORT:-4001}:4001"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4001/health', timeout=3)"
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+    restart: unless-stopped
+
+volumes:
+  db-data:
