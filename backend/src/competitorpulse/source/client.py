@@ -82,7 +82,7 @@ class SourceClient:
             return FetchFailed("http_error", f"HTTP {response.status_code}")
         try:
             body = json.loads(response.content)
-        except ValueError:  # JSONDecodeError and UnicodeDecodeError
+        except ValueError, RecursionError:  # bad syntax or encoding, absurd nesting
             return FetchFailed("invalid_response", "body is not JSON")
         if not isinstance(body, dict):
             return FetchFailed("invalid_response", "body is not a JSON object")

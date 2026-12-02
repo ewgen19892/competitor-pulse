@@ -1,6 +1,7 @@
 import asyncio
 
-from sqlalchemy import func, select
+import pytest
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from competitorpulse.worker import WORKER_LOCK_KEY, worker_lock
@@ -53,3 +54,23 @@ async def test_waiting_for_the_lock_stops_when_asked(engine: AsyncEngine) -> Non
                 assert await standby is False
         finally:
             await unlock(other)
+
+
+async def test_lock_connection_lost_before_exit_is_logged_not_raised(
+    engine: AsyncEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with asyncio.timeout(TIMEOUT):
+        async with worker_lock(engine, asyncio.Event()) as acquired:
+            assert acquired
+            async with engine.connect() as other:
+                await other.execute(
+                    text(
+                        "SELECT pg_terminate_backend(pid) FROM pg_locks"
+                        " WHERE locktype = 'advisory' AND granted"
+                    )
+                )
+
+    assert "Worker lock connection was lost" in caplog.text
+    async with engine.connect() as other:
+        assert await try_lock(other)
+        await unlock(other)

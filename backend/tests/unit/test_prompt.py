@@ -23,6 +23,13 @@ def test_user_message_format():
     )
 
 
+def test_quotes_inside_values_are_escaped():
+    quoted = change("tagline", 'The "simple" CRM', "Café CRM \\ more")
+    assert user_text(fields=[quoted]).splitlines()[1] == (
+        'tagline: "The \\"simple\\" CRM" -> "Café CRM \\\\ more"'
+    )
+
+
 def test_relisted_first_line():
     first = user_text("relisted").splitlines()[0]
     assert first == (

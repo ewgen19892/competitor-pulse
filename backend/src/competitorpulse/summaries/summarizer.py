@@ -8,17 +8,17 @@ import asyncio
 import logging
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import timedelta
-from typing import Any, Final, Literal
+from datetime import datetime, timedelta
+from typing import Final, Literal, NotRequired, TypedDict, Unpack
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from competitorpulse.db.models import Competitor, ListingVersion, Snapshot
 from competitorpulse.summaries.budget import next_utc_midnight, reserve_llm_call
 from competitorpulse.summaries.llm_client import LlmFailure, LlmSuccess, SummaryModel
 from competitorpulse.summaries.prompt import build_messages
-from competitorpulse.types import ChangeKind, FieldChange, SummaryReason
+from competitorpulse.types import ChangeKind, FieldChange, SummaryReason, SummarySource
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +37,28 @@ class _Claimed:
     change_kind: ChangeKind | None
     changed_fields: list[FieldChange] | None
     attempts: int
+
+
+class _SummaryUpdate(TypedDict, total=False):
+    """Summary columns a pending row can be updated with."""
+
+    summary: str
+    summary_status: Literal["ready", "failed"]
+    summary_source: SummarySource
+    summary_reason: SummaryReason | None
+    summary_detail: str | None
+    summary_next_attempt_at: datetime | ColumnElement[datetime] | None
+
+
+class _FinalUpdate(TypedDict):
+    """The update that ends a row's pending state."""
+
+    summary: NotRequired[str]
+    summary_status: Literal["ready", "failed"]
+    summary_source: NotRequired[SummarySource]
+    summary_reason: SummaryReason | None
+    summary_detail: str | None
+    summary_next_attempt_at: None
 
 
 def _backoff(attempts: int) -> timedelta:
@@ -201,7 +223,17 @@ class Summarizer:
                 statement, execution_options={"synchronize_session": False}
             )
             row = result.one_or_none()
-        return None if row is None else _Claimed(*row)
+        if row is None:
+            return None
+        return _Claimed(
+            id=row.id,
+            competitor_id=row.competitor_id,
+            prev_version_id=row.prev_version_id,
+            version_id=row.version_id,
+            change_kind=row.change_kind,
+            changed_fields=row.changed_fields,
+            attempts=row.summary_attempts,
+        )
 
     async def _process(self, claimed: _Claimed) -> _Outcome:
         if claimed.attempts >= self._max_attempts:
@@ -295,8 +327,7 @@ class Summarizer:
 
     async def _defer_to_midnight(self, claimed: _Claimed) -> None:
         async with self._sessions.begin() as session:
-            now = await session.scalar(select(func.now()))
-            assert now is not None
+            now = (await session.execute(select(func.now()))).scalar_one()
             deferred = await session.execute(
                 update(Snapshot)
                 .where(
@@ -334,12 +365,12 @@ class Summarizer:
             summary_next_attempt_at=None,
         )
 
-    async def _finish(self, claimed: _Claimed, **values: Any) -> _Outcome:
+    async def _finish(self, claimed: _Claimed, **values: Unpack[_FinalUpdate]) -> _Outcome:
         if not await self._store(claimed.id, **values):
             return "lost"
         if values["summary_status"] == "ready":
             logger.info(
-                "Summary of snapshot %d is ready (%s)", claimed.id, values["summary_source"]
+                "Summary of snapshot %d is ready (%s)", claimed.id, values.get("summary_source")
             )
         else:
             logger.info(
@@ -350,12 +381,14 @@ class Summarizer:
             )
         return "finished"
 
-    async def _store(self, snapshot_id: int, **values: Any) -> bool:
+    async def _store(self, snapshot_id: int, **values: Unpack[_SummaryUpdate]) -> bool:
         async with self._sessions.begin() as session:
             return await self._update_pending(session, snapshot_id, **values)
 
     @staticmethod
-    async def _update_pending(session: AsyncSession, snapshot_id: int, **values: Any) -> bool:
+    async def _update_pending(
+        session: AsyncSession, snapshot_id: int, **values: Unpack[_SummaryUpdate]
+    ) -> bool:
         """Only a row still pending: it may have expired while the LLM was answering."""
         result = await session.execute(
             update(Snapshot)

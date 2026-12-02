@@ -95,6 +95,11 @@ async def test_200_with_undecodable_body():
     assert result == FetchFailed("invalid_response", "body is not JSON")
 
 
+async def test_200_with_absurdly_nested_body():
+    result = await respond(httpx.Response(200, content=b"[" * 100_000)).fetch("c1")
+    assert result == FetchFailed("invalid_response", "body is not JSON")
+
+
 @pytest.mark.parametrize("body", ["[]", "5", "null", '"text"'])
 async def test_200_with_non_object_json(body):
     result = await respond(httpx.Response(200, content=body)).fetch("c1")

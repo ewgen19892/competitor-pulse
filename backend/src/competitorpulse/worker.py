@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager, suppress
 from typing import Final
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from competitorpulse.config import Settings
@@ -57,7 +58,11 @@ async def worker_lock(
             yield True
         finally:
             # Pooled connections survive close, and the lock would survive with them.
-            await connection.scalar(select(func.pg_advisory_unlock(WORKER_LOCK_KEY)))
+            try:
+                await connection.scalar(select(func.pg_advisory_unlock(WORKER_LOCK_KEY)))
+            except DBAPIError:
+                # The lock died with its connection, so there is nothing left to release.
+                logger.warning("Worker lock connection was lost; the lock went with it")
     finally:
         await connection.close()
 

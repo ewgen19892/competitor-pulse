@@ -1,5 +1,6 @@
 """System prompt and user message for change summaries."""
 
+import json
 from collections.abc import Sequence
 from typing import Final
 
@@ -27,6 +28,11 @@ def _cut(value: str) -> str:
     return value[: PROMPT_VALUE_MAX_CHARS - 1] + "…"
 
 
+def _quote(value: str) -> str:
+    # JSON string syntax, so a quote inside a listing value cannot end the quoted value.
+    return json.dumps(value, ensure_ascii=False)
+
+
 def build_messages(
     competitor_id: str,
     title: str,
@@ -41,9 +47,9 @@ def build_messages(
     )
     # sorted() is stable, so the non-price fields keep their arrival order.
     ordered = sorted(changed_fields, key=lambda change: change["field"] != "price")
-    lines = [f'Competitor "{competitor_id}" ({_cut(title)}): {outcome}']
+    lines = [f"Competitor {_quote(competitor_id)} ({_cut(title)}): {outcome}"]
     lines += [
-        f'{change["field"]}: "{_cut(change["from"])}" -> "{_cut(change["to"])}"'
+        f"{change['field']}: {_quote(_cut(change['from']))} -> {_quote(_cut(change['to']))}"
         for change in ordered
     ]
     changed = {change["field"] for change in changed_fields}
