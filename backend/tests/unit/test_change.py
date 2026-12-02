@@ -34,9 +34,12 @@ def test_first_listing_is_a_baseline() -> None:
 
 
 def test_first_listing_after_404s_is_a_baseline() -> None:
-    state = CompetitorState(None, None, None)
+    assert decide_not_found(CompetitorState(None, None, None)) == Decision(
+        False, None, None, "none", None, "listing_unavailable", None, False, False
+    )
+    state = CompetitorState(False, None, None)
     assert decide_not_found(state) == Decision(
-        False, None, None, "none", None, "listing_unavailable", None, None, False
+        False, None, None, "none", None, "listing_unavailable", None, False, False
     )
     assert decide_ok(state, OLD) == Decision(
         False, None, None, "none", None, "first_snapshot", None, True, True
@@ -77,7 +80,7 @@ def test_disappearing_is_delisted() -> None:
 def test_still_missing_is_not_a_change(listed: bool | None) -> None:
     state = CompetitorState(listed, OLD.values() if listed is False else None, None)
     assert decide_not_found(state) == Decision(
-        False, None, None, "none", None, "listing_unavailable", None, listed, False
+        False, None, None, "none", None, "listing_unavailable", None, False, False
     )
 
 

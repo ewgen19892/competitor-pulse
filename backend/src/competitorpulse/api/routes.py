@@ -72,7 +72,7 @@ _COMPETITOR_COLUMNS = (
     Competitor.id,
     Competitor.created_at,
     Competitor.listed,
-    Competitor.last_outcome,
+    Competitor.current_version_id.is_not(None).label("has_listing"),
     Competitor.consecutive_failures,
     Competitor.last_polled_at,
     Competitor.last_changed_at,
@@ -87,7 +87,7 @@ def _competitor_out(row: Row[*tuple[Any, ...]]) -> CompetitorOut:
     return CompetitorOut(
         id=row.id,
         created_at=row.created_at,
-        status=competitor_status(row.listed, row.last_outcome, row.consecutive_failures),
+        status=competitor_status(row.listed, row.has_listing, row.consecutive_failures),
         last_polled_at=row.last_polled_at,
         last_changed_at=row.last_changed_at,
         changed_last_24h=row.changed_last_24h,

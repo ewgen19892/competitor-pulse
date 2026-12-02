@@ -31,13 +31,14 @@ UtcDatetime = Annotated[datetime, AfterValidator(_to_utc)]
 
 
 def competitor_status(
-    listed: bool | None, last_outcome: str | None, consecutive_failures: int
+    listed: bool | None, has_listing: bool, consecutive_failures: int
 ) -> CompetitorStatus:
-    if listed is None:
-        return "not_found" if last_outcome == "not_found" else "pending"
-    if not listed:
-        return "delisted"
-    return "failing" if consecutive_failures >= FAILING_AFTER else "active"
+    # A 404 stands until the source answers again: a failed poll is not an answer.
+    if listed is False:
+        return "delisted" if has_listing else "not_found"
+    if consecutive_failures >= FAILING_AFTER:
+        return "failing"
+    return "active" if listed else "pending"
 
 
 class ApiModel(BaseModel):

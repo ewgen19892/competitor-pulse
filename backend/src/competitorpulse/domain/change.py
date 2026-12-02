@@ -65,7 +65,8 @@ def decide_not_found(state: CompetitorState) -> Decision:
         return Decision(
             True, "delisted", None, "ready", "system", None, DELISTED_SUMMARY, False, False
         )
-    return _unchanged("listing_unavailable", state.listed, False)
+    # The source has answered, so it is no longer unknown whether it has a listing.
+    return _unchanged("listing_unavailable", False, False)
 
 
 def decide_failed(state: CompetitorState) -> Decision:

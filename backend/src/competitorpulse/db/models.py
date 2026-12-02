@@ -66,6 +66,8 @@ class Competitor(Base):
     last_polled_at: Mapped[datetime | None]
     last_outcome: Mapped[Outcome | None] = mapped_column(Text)
     consecutive_failures: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    # The source's last answer: None until it has answered, True for a listing, False for a 404.
+    # Failed polls leave it alone.
     listed: Mapped[bool | None]
     # use_alter: the two tables reference each other, so this key is added once both exist.
     current_version_id: Mapped[int | None] = mapped_column(

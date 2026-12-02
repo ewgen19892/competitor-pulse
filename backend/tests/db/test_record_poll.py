@@ -281,7 +281,7 @@ async def test_404s_before_any_listing_then_a_listing_is_a_baseline(
     for i in range(3):
         await poll(sessions, NotFound(), T0 + timedelta(minutes=15 * i))
         row = await competitor(sessions)
-        assert row.listed is None
+        assert row.listed is False
         assert row.current_version_id is None
 
     await poll(sessions, listing(), T0 + timedelta(minutes=45))

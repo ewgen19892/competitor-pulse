@@ -9,6 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from competitorpulse.api.schemas import competitor_status
 from competitorpulse.db.models import Competitor, Snapshot
+from competitorpulse.polling.record import record_poll
+from competitorpulse.source.client import FetchFailed, NotFound
 from competitorpulse.types import FRONT_OF_QUEUE
 
 COMPETITOR_KEYS = {"id", "createdAt", "status", "lastPolledAt", "lastChangedAt", "changedLast24h"}
@@ -201,21 +203,59 @@ async def test_adding_a_removed_id_restores_it_with_history(
 
 
 @pytest.mark.parametrize(
-    ("listed", "outcome", "failures", "status"),
+    ("listed", "has_listing", "failures", "status"),
     [
-        (None, None, 0, "pending"),
-        (None, "http_error", 2, "pending"),
-        (None, "not_found", 0, "not_found"),
-        (True, "ok", 0, "active"),
-        (True, "timeout", 2, "active"),
-        (True, "timeout", 3, "failing"),
-        (False, "not_found", 0, "delisted"),
+        (None, False, 0, "pending"),
+        (None, False, 2, "pending"),
+        (None, False, 3, "failing"),
+        (False, False, 0, "not_found"),
+        (False, False, 5, "not_found"),
+        (True, True, 0, "active"),
+        (True, True, 2, "active"),
+        (True, True, 3, "failing"),
+        (False, True, 0, "delisted"),
+        (False, True, 5, "delisted"),
     ],
 )
 def test_competitor_status(
-    listed: bool | None, outcome: str | None, failures: int, status: str
+    listed: bool | None, has_listing: bool, failures: int, status: str
 ) -> None:
-    assert competitor_status(listed, outcome, failures) == status
+    assert competitor_status(listed, has_listing, failures) == status
+
+
+async def record(
+    sessions: async_sessionmaker[AsyncSession], result: NotFound | FetchFailed, minutes: int
+) -> None:
+    fetched_at = datetime(2026, 12, 2, 12, 0, tzinfo=UTC) + timedelta(minutes=minutes)
+    await record_poll(
+        sessions, "acme", result, fetched_at, interval_seconds=900, retry_base_seconds=30
+    )
+
+
+async def status_of(client: AsyncClient) -> str:
+    [item] = (await client.get("/api/competitors")).json()
+    return str(item["status"])
+
+
+async def test_not_found_survives_a_failed_poll(
+    client: AsyncClient, sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    await client.post("/api/competitors", json={"id": "acme"})
+    await record(sessions, NotFound(), 0)
+
+    await record(sessions, FetchFailed("http_error", "HTTP 503"), 1)
+
+    assert await status_of(client) == "not_found"
+
+
+async def test_never_answered_is_failing_after_three_failed_polls(
+    client: AsyncClient, sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    await client.post("/api/competitors", json={"id": "acme"})
+    for minute in range(3):
+        await record(sessions, FetchFailed("timeout", "no response within 10s"), minute)
+
+    assert await status_of(client) == "failing"
 
 
 async def test_status_is_derived_in_the_list(
@@ -223,12 +263,12 @@ async def test_status_is_derived_in_the_list(
 ) -> None:
     async with sessions.begin() as session:
         session.add(
-            Competitor(id="gone", listed=False, last_outcome="not_found", last_polled_at=func.now())
+            Competitor(id="typo", listed=False, last_outcome="not_found", last_polled_at=func.now())
         )
 
     [item] = (await client.get("/api/competitors")).json()
 
-    assert item["status"] == "delisted"
+    assert item["status"] == "not_found"
     assert item["lastPolledAt"].endswith("Z")
 
 
