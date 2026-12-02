@@ -9,7 +9,8 @@ Alembic migrations), and the whole system starts with `docker compose up`.
 
 ## Run it
 
-You need Docker with Compose v2. You do not need a `.env` file: every setting has a default.
+You need Docker with Compose v2. You do not need a `.env` file: every setting has a default. The
+commands below assume a POSIX shell (macOS, Linux, WSL).
 
 ```bash
 docker compose up                # add -d to run in the background
@@ -52,11 +53,13 @@ Use the moved ports in the URLs and `curl` commands below.
 
 ## Try it
 
-With the stack running (the poll interval in Compose is 30 seconds), first stop the source's
-automatic changes, so that listings change only when you ask. By default it moves every listing to
-its next version every 120 seconds. Its noise fields, format variants and random failures stay on.
+With the stack running (the poll interval in Compose is 30 seconds), put the source back at the
+first version of every listing and stop its automatic changes, so that listings change only when
+you ask. By default it moves every listing to its next version every 120 seconds; the steps below
+assume they start from the first one. Its noise fields, format variants and random failures stay on.
 
 ```bash
+curl -X POST localhost:4002/control/reset
 curl -X POST localhost:4002/control/configure -d '{"versionIntervalSeconds": 0}'
 ```
 
@@ -87,11 +90,12 @@ seconds; run them in order, because they rely on the bundled fixtures.
 | A listing coming back | `curl -X POST localhost:4002/control/advance -d '{"id": "ferry-pay", "steps": 2}'` again | "Relisted" with "The listing is available again; its content is unchanged." No LLM call. |
 | An LLM that keeps failing | `curl -X POST localhost:4001/control/configure -d '{"failNext": 3}'` then `curl -X POST localhost:4002/control/advance -d '{"id": "ferry-pay", "steps": 1}'` | `price: $49/mo → $59/mo`. After three attempts, about 2.5 minutes: "No summary: the LLM failed after 3 attempts." |
 | Failed polls | `curl -X POST localhost:4002/control/configure -d '{"failNext": 3}'` | Cards such as "The poll failed: HTTP 500." with no listing fields. |
-| The daily cap | `LLM_DAILY_CALL_CAP=0 docker compose up -d` (re-runs `migrate` and recreates `api` and `worker`; the helpers keep their settings), then `curl -X POST localhost:4002/control/advance -d '{"id": "acme-crm", "steps": 1}'` | "Daily LLM budget is used up; the summary will be generated after 00:00 UTC." The change and its changed fields are still recorded. A plain `docker compose up -d` restores the cap of 2,000. |
+| The daily cap | `LLM_DAILY_CALL_CAP=0 docker compose up -d` (re-runs `migrate` and recreates `api` and `worker`; the helpers keep their settings), then `curl -X POST localhost:4002/control/advance -d '{"id": "acme-crm", "steps": 1}'` | "Daily LLM budget is used up; the summary will be generated after 00:00 UTC." The change and its changed fields are still recorded. A plain `docker compose up -d` restores the cap of 2,000, but a summary already deferred still waits for 00:00 UTC. |
 
 `curl -X POST localhost:4002/control/reset` and `curl -X POST localhost:4001/control/reset` put
-both helpers back to their defaults. A summary is reused when a competitor repeats a transition
-it has already made, so replaying the same steps after a source reset does not call the LLM again.
+both helpers back to their defaults. The source reset is itself a change (each listing returns to
+its first version). A transition that already has a summary is not sent to the LLM again: a
+competitor repeating it gets a copy of the stored summary.
 
 ## API
 
@@ -170,8 +174,9 @@ itself never reads a `.env` file.
 
 **The default is the provided mock LLM.** It needs no key, but it does not summarise: it answers
 `Mock AI summary (not a real model). Based on what you sent: "..."` with the first 160 characters
-of the prompt. The prompt starts with the facts (`price: "$39/mo" -> "$29/mo"`), so the echo is
-still informative, but these are not real summaries.
+of the prompt. The prompt opens with the facts (`Competitor "acme-crm" (Acme CRM): the listing
+changed.`, then one line per field such as `price: "$39/mo" -> "$29/mo"`), so the echo is still
+informative, but these are not real summaries.
 
 LLM check: pending.
 
@@ -184,7 +189,9 @@ from; never put it in a file that is committed (`.env` is git-ignored, but the s
 export OPENAI_API_KEY=...        # your key, in this shell only
 LLM_BASE_URL=https://api.openai.com/v1 LLM_MODEL=gpt-4o-mini LLM_API_KEY="$OPENAI_API_KEY" docker compose up -d
 
-# Ollama on the host (Linux: Ollama must listen beyond 127.0.0.1, e.g. OLLAMA_HOST=0.0.0.0)
+# Ollama on the host (Linux: Ollama must listen beyond 127.0.0.1, e.g. OLLAMA_HOST=0.0.0.0).
+# Pull the model first: a missing model answers 404, which is not retried.
+ollama pull llama3.2
 LLM_BASE_URL=http://host.docker.internal:11434/v1 LLM_MODEL=llama3.2 LLM_API_KEY=ollama LLM_TIMEOUT_SECONDS=60 docker compose up -d
 
 # Your own mock or LLM on the host's port 4001: start without the bundled mock (it publishes 4001)
@@ -192,7 +199,8 @@ LLM_BASE_URL=http://host.docker.internal:4001/v1 docker compose up -d db migrate
 ```
 
 `docker compose up -d` with changed variables re-runs `migrate` and recreates `api` and `worker`;
-the database and the helpers stay as they are. Go back to the mock by running `docker compose up -d` in a shell without those variables.
+the database and the helpers stay as they are. Go back to the mock by running
+`docker compose up -d` in a shell without those variables.
 
 ## Pointing at another source
 
@@ -203,11 +211,9 @@ as a whole. Either start without the bundled helper by naming the services:
 
 ```bash
 SOURCE_BASE_URL=http://host.docker.internal:4002 docker compose up -d db migrate api worker web mock-llm
-
-# your own source and your own mock LLM, both on the host
-SOURCE_BASE_URL=http://host.docker.internal:4002 LLM_BASE_URL=http://host.docker.internal:4001/v1 \
-  docker compose up -d db migrate api worker web
 ```
+
+(with your own LLM on the host as well, add its `LLM_BASE_URL` and leave out `mock-llm` too)
 
 or keep the bundled helpers and move their published ports out of the way:
 
@@ -229,11 +235,11 @@ backlog: the schedule is a `next_poll_at` per competitor and the worker always c
 overdue one, so when everyone is late, everyone is late by the same amount and nobody starves. The
 configured interval means "no more often than". The lag is visible: `GET /api/status` reports it
 and the list page says so ("Polling is behind: the oldest poll is 6m overdue."). In production I
-would do one of two things, and both need someone outside engineering: agree a higher limit with the source
-(about 8 requests per second covers 6.67 plus retries and headroom), or split competitors into
-priority tiers, for example 2,500 every 15 minutes and 3,500 every 30 minutes, which is
-2.78 + 1.94 = 4.7 requests per second. Who goes into which tier is a product decision, so tiers are
-not built.
+would do one of two things, and both need someone outside engineering: agree a higher limit with
+the source (about 8 requests per second covers 6.67 plus retries and headroom), or split
+competitors into priority tiers, for example 2,000 every 15 minutes and 4,000 every 30 minutes,
+which is 2.22 + 2.22 = 4.44 requests per second, about 4.8 with retries. Who goes into which tier
+is a product decision, so tiers are not built.
 
 **LLM budget.** 2,000 calls a day is one every 43 seconds, shared by 6,000 competitors: if each
 changed once every three days the cap would already be used up. What keeps calls down:
@@ -297,8 +303,9 @@ static limiter (a steady stream of 429s whenever the real limit is lower); a dis
 `tagline`, `price` and `description` are read. Text is HTML-unescaped until stable and its
 whitespace collapsed; the price is parsed into amount, currency and period, so every format the
 source emits for one price compares equal. The comparison is with the last complete listing. A
-listing disappearing (404) or coming back is also a change, but gets a fixed sentence instead of an
-LLM call, because there is nothing for a model to explain and the budget is scarce; this departs
+listing disappearing (404) or coming back unchanged is also a change, but gets a fixed sentence
+instead of an LLM call, because there is nothing for a model to explain and the budget is scarce
+(one that comes back with different content is summarised like any other change); this departs
 from the letter of "on a change that matters, call the LLM". *Instead:* hashing the raw response
 minus known noise (breaks on price formats and spends calls on nothing); asking the LLM whether it
 matters (spends the cap, not deterministic).
@@ -327,9 +334,8 @@ up to 10 minutes by default, does not validate responses, and brings a second HT
 hidden retry is a budget leak and "unusable output" must be detected explicitly. *Instead:* the SDK
 with `max_retries=0` and a timeout (familiar, but the validation still has to be written).
 
-**D9. Polling capacity: degrade evenly, show the lag, document the rest.** See "The numbers that do
-not fit". *Instead:* building priority tiers now (about an hour more across backend, UI and tests,
-and a product decision I cannot make alone).
+**D9. Polling capacity: degrade evenly, show the lag, document the rest** (see above). *Instead:*
+building priority tiers now (more work everywhere, and a product decision I cannot make alone).
 
 **D10. Removing a competitor is a soft delete.** It is hidden and no longer polled, and its history
 comes back if the same id is added again, so an accidental click does not destroy 90 days of
@@ -381,32 +387,21 @@ but unrecoverable).
 Local tooling: [uv](https://docs.astral.sh/uv/) with Python 3.14, Node 26, and Docker (the database
 tests start PostgreSQL 18 through testcontainers).
 
-Tests:
-
-- `backend/tests/unit`: pure code. Text and price canonicalisation against every variant the
-  provided source can emit (re-created in `tests/support`, not imported), the change rule, the rate
-  limiter on a fake clock, the source and LLM clients through `httpx.MockTransport`, the prompt, the
-  settings.
-- `backend/tests/db`: a real PostgreSQL 18 with the schema built by Alembic. Recording a poll
-  through every row of the change rule, claim order (a new competitor jumping a backlog, a 429
-  restoring its place), removal mid-poll, the poller loop, the summariser's paths (success, retry,
-  timeout, non-retryable 4xx, unusable output, reuse, cap, expiry), budget reservation under
-  concurrency, and the worker lock.
-- `backend/tests/api`: the HTTP API through the ASGI transport (status codes, shapes, ordering,
-  paging, remove and restore), and a test that fails if `backend/openapi.json` drifts from the app.
-- `frontend/src/**/*.test.ts(x)`: Vitest and Testing Library for the reason sentences, the
-  24-hour marker and the timeline's paging.
-- `scripts/e2e_smoke.py`: against the running stack, through the helpers' `/control` endpoints. Noisy
-  polls of an unchanged listing cost no LLM call; a price change gives one call and a summary; a
-  failed and a slow LLM leave the snapshot intact with a visible reason; the source never answers 429.
+Tests: `backend/tests/unit` (pure code: canonicalisation against every variant the provided source
+can emit, the change rule, the rate limiter on a fake clock, both HTTP clients through
+`httpx.MockTransport`); `backend/tests/db` (a real PostgreSQL 18 via testcontainers, schema built by
+Alembic: recording polls, claim order, the summariser's paths, the cap under concurrency, the worker
+lock); `backend/tests/api` (the HTTP API, plus a check that `backend/openapi.json` matches the app);
+frontend Vitest component tests; and `scripts/e2e_smoke.py` against the running stack.
 
 ## AI tools
 
 I built this with Claude Code. A coordinator session on Claude Fable 5.2 did the brainstorming, the
 design document, the implementation plan and the final review. Each of the 13 plan tasks was
 implemented by a separate subagent (Claude Opus 5.5 or Claude Sonnet 5.5) and then reviewed by a
-different, independent subagent that saw only the task and the diff; findings were fixed and
-re-reviewed before the next task started. Library documentation was checked through the context7
+different, independent subagent that had not seen the implementer's reasoning; blocking findings
+were fixed and re-reviewed before the next task started, and minor ones were collected for the
+final review. Library documentation was checked through the context7
 MCP server rather than taken from model memory, because most of the stack is on very recent major
 versions.
 
