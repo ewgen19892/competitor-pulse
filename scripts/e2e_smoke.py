@@ -41,6 +41,10 @@ QUIET_SOURCE = {
 }
 # A failed call is retried after 30 seconds; this leaves room for the poll that precedes it.
 SUMMARY_RETRY_WAIT = 60.0
+# How long a call to the mock slowed to 20 seconds stays in flight: the stack's default LLM
+# timeout. Check 6 needs two polls inside it, so it only runs at short poll intervals.
+SLOW_CALL_SECONDS = 15.0
+LISTING_FIELDS = ("title", "tagline", "price", "description")
 # Snapshot fields worth printing when a check fails.
 SHOWN_FIELDS = (
     "id",
@@ -49,11 +53,17 @@ SHOWN_FIELDS = (
     "changedFields",
     "summaryStatus",
     "summaryReason",
+    "summaryDetail",
+    "summaryAttempts",
     "summarySource",
 )
 
 
 class CheckFailed(Exception):
+    pass
+
+
+class CheckSkipped(Exception):
     pass
 
 
@@ -103,6 +113,10 @@ def shown(value: Any) -> str:
         value = [{key: item.get(key) for key in SHOWN_FIELDS} for item in value]
     text = value if isinstance(value, str) else json.dumps(value)
     return text if len(text) <= 3000 else text[:3000] + "..."
+
+
+def find(items: list[dict[str, Any]], snapshot_id: int) -> dict[str, Any]:
+    return next(item for item in items if item["id"] == snapshot_id)
 
 
 class Smoke:
@@ -238,32 +252,75 @@ class Smoke:
     def check_llm_failure(self) -> str:
         expect("POST", f"{LLM_URL}/control/configure", 200, {"failNext": 1})
         self.advance(1)
-        snapshot = self.wait_for_change()
-        missing = [key for key in ("title", "tagline", "price", "description") if not snapshot[key]]
-        if missing or snapshot["summary"] is not None:
-            raise CheckFailed(f"expected listing fields and no summary: {shown(snapshot)}")
-        seen = snapshot["summaryReason"]
-        snapshot = self.wait_for_summary(snapshot["id"], SUMMARY_RETRY_WAIT)
-        return f"snapshot {snapshot['id']} kept (reason {seen}), then summarised"
+        changed = self.wait_for_change()
+
+        def probe() -> tuple[bool, Any]:
+            snapshot = find(self.snapshots(), changed["id"])
+            if any(not snapshot[key] for key in LISTING_FIELDS) or snapshot["summary"] is not None:
+                raise CheckFailed(f"expected listing fields and no summary: {shown(snapshot)}")
+            if snapshot["summaryStatus"] != "pending":
+                raise CheckFailed(f"the summary left pending without a failure: {shown(snapshot)}")
+            failed = snapshot["summaryReason"] == "retry_scheduled" and bool(
+                snapshot["summaryDetail"]
+            )
+            return failed, snapshot
+
+        failed = wait_for("the failed call as a visible retry", probe, SUMMARY_RETRY_WAIT / 2)
+        ready = self.wait_for_summary(changed["id"], SUMMARY_RETRY_WAIT)
+        calls = self.call_count()
+        # The mock counts only the calls it answered, so the failed one adds nothing.
+        if calls != self.calls + 1:
+            raise CheckFailed(f"mock callCount went from {self.calls} to {calls}, expected +1")
+        self.calls = calls
+        return (
+            f"snapshot {ready['id']} kept with reason retry_scheduled"
+            f" ({failed['summaryDetail']}), then summarised"
+        )
 
     def check_slow_llm(self) -> str:
+        if 2 * self.poll_interval + 3 > SLOW_CALL_SECONDS:
+            raise CheckSkipped(
+                f"two polls at a {self.poll_interval:g}s interval do not fit inside a"
+                f" {SLOW_CALL_SECONDS:g}s LLM call; run with POLL_INTERVAL_SECONDS=5 (make e2e)"
+            )
         expect("POST", f"{LLM_URL}/control/configure", 200, {"latencyMs": 20000})
         self.advance(2)
         changed = self.wait_for_change()
 
-        def probe() -> tuple[bool, Any]:
+        def in_flight(snapshot: dict[str, Any]) -> bool:
+            # The attempt is counted before the call; its outcome replaces the reason.
+            return bool(
+                snapshot["summaryStatus"] == "pending"
+                and snapshot["summaryReason"] == "queued"
+                and snapshot["summaryAttempts"] == 1
+            )
+
+        def call_started() -> tuple[bool, Any]:
             items = self.snapshots()
-            current = next(item for item in items if item["id"] == changed["id"])
-            if current["summaryStatus"] == "ready":
-                raise CheckFailed(f"the summary was ready despite the slow LLM: {shown(current)}")
+            snapshot = find(items, changed["id"])
+            if snapshot["summaryStatus"] != "pending" or snapshot["summaryAttempts"] > 1:
+                raise CheckFailed(f"the slow call was never seen in flight: {shown(snapshot)}")
+            return in_flight(snapshot), items
+
+        # Only polls recorded after the call was seen running count.
+        self.mark = wait_for("the slow LLM call in flight", call_started, 10)[0]["id"]
+
+        def polls_during_call() -> tuple[bool, Any]:
+            items = self.snapshots()
+            snapshot = find(items, changed["id"])
+            if not in_flight(snapshot):
+                raise CheckFailed(
+                    f"the call ended after {len(self.newer(items))} poll(s) instead of 2:"
+                    f" {shown(items)}"
+                )
             return len(self.newer(items)) >= 2, items
 
-        items = wait_for("two snapshots while the summary waits", probe, self.poll_wait(3))
+        # The end of the call fails the probe; the deadline is only a backstop.
+        items = wait_for("two polls during the slow call", polls_during_call, 2 * SLOW_CALL_SECONDS)
         expect("POST", f"{LLM_URL}/control/reset", 200)
-        current = next(item for item in items if item["id"] == changed["id"])
         polls = len(self.newer(items))
         self.mark = items[0]["id"]
-        return f"{polls} polls while snapshot {changed['id']} was {current['summaryReason']}"
+        return f"{polls} polls while the summary call of snapshot {changed['id']} was in flight"
 
     def check_unknown_id(self) -> str:
         self.add(UNKNOWN)
@@ -324,12 +381,21 @@ def main() -> int:
     try:
         for number, (name, check) in enumerate(checks, start=1):
             if failed:
-                print(f"SKIP {number}. {name}", flush=True)
+                print(f"SKIP {number}. {name}: an earlier check failed", flush=True)
                 continue
             started = time.monotonic()
             try:
                 note = check()
-            except (CheckFailed, urllib.error.URLError, OSError, KeyError, TypeError) as error:
+            except CheckSkipped as reason:
+                print(f"SKIP {number}. {name}: {reason}", flush=True)
+            except (
+                CheckFailed,
+                urllib.error.URLError,
+                OSError,
+                KeyError,
+                TypeError,
+                StopIteration,
+            ) as error:
                 failed = True
                 print(f"FAIL {number}. {name}: {type(error).__name__}: {error}", flush=True)
             else:
