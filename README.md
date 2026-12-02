@@ -9,8 +9,8 @@ Alembic migrations), and the whole system starts with `docker compose up`.
 
 ## Run it
 
-You need Docker with Compose v2. You do not need a `.env` file: every setting has a default. The
-commands below assume a POSIX shell (macOS, Linux, WSL).
+Docker Engine with Compose v2 is the only requirement. You do not need a `.env` file: every
+setting has a default. The commands below assume a POSIX shell (macOS, Linux, WSL).
 
 ```bash
 docker compose up                # add -d to run in the background
@@ -392,7 +392,7 @@ can emit, the change rule, the rate limiter on a fake clock, both HTTP clients t
 `httpx.MockTransport`); `backend/tests/db` (a real PostgreSQL 18 via testcontainers, schema built by
 Alembic: recording polls, claim order, the summariser's paths, the cap under concurrency, the worker
 lock); `backend/tests/api` (the HTTP API, plus a check that `backend/openapi.json` matches the app);
-frontend Vitest component tests; and `scripts/e2e_smoke.py` against the running stack.
+frontend Vitest tests; and `scripts/e2e_smoke.py` against the running stack.
 
 ## AI tools
 
@@ -401,9 +401,8 @@ design document, the implementation plan and the final review. Each of the 13 pl
 implemented by a separate subagent (Claude Opus 5.5 or Claude Sonnet 5.5) and then reviewed by a
 different, independent subagent that had not seen the implementer's reasoning; blocking findings
 were fixed and re-reviewed before the next task started, and minor ones were collected for the
-final review. Library documentation was checked through the context7
-MCP server rather than taken from model memory, because most of the stack is on very recent major
-versions.
+final review. Library documentation was checked through the context7 MCP server rather than taken
+from model memory, because most of the stack is on very recent major versions.
 
 Where I overrode the AI:
 
@@ -420,3 +419,5 @@ What the independent reviews caught, for example:
   failed on the first `docker compose up` on a clean machine.
 - The timeline could lose a snapshot: new snapshots arriving after "Load older" moved the newest
   window, and a snapshot could fall out of both the polled window and the older pages.
+- The whole-branch review found that the timeline never refreshed a snapshot it had already shown,
+  so a summary that arrived after its card appeared was never displayed.
