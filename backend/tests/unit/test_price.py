@@ -79,3 +79,18 @@ def test_noisy_payload_is_deterministic_and_keeps_listing_fields() -> None:
     assert a == noisy_payload("c1", seed=3, **kwargs)
     assert {"renderedAt", "requestId", "promoBanner", "viewerCount", "cache"} <= a.keys()
     assert a["price"] == "$1/mo"
+
+
+@pytest.mark.parametrize("digits", ["9" * 40, "1" + "0" * 30, "٣٩"])
+def test_absurd_amounts_never_raise(digits: str) -> None:
+    price = parse_price(f"${digits}/mo")
+    assert price.parsed
+    assert price.key == f"{digits}|USD|month" or digits == "٣٩"
+
+
+def test_huge_amounts_with_different_digits_keep_different_keys() -> None:
+    assert parse_price("$" + "9" * 40 + "/mo").key != parse_price("$" + "9" * 39 + "8/mo").key
+
+
+def test_huge_fractional_amount_keeps_two_decimals() -> None:
+    assert parse_price("$1" + "0" * 30 + ".5/mo").key == "1" + "0" * 30 + ".50|USD|month"

@@ -44,12 +44,16 @@ def _unparsed(text: str) -> Price:
 
 
 def _format_amount(amount: Decimal) -> str:
-    """Whole amounts print without decimals, fractional ones with at least two."""
-    normal = amount.normalize()
-    if normal == normal.to_integral_value():
-        return format(normal.quantize(Decimal(1)), "f")
-    places = max(2, -int(normal.as_tuple().exponent))
-    return format(normal, f".{places}f")
+    """Whole amounts print without decimals, fractional ones with at least two.
+
+    Works on the decimal string, not Decimal arithmetic, which would round past 28 digits.
+    """
+    text = format(amount, "f")
+    if "." not in text:
+        return text
+    whole, fraction = text.split(".")
+    fraction = fraction.rstrip("0")
+    return f"{whole}.{fraction.ljust(2, '0')}" if fraction else whole
 
 
 def parse_price(text: str) -> Price:
