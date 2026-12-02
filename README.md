@@ -178,7 +178,8 @@ of the prompt. The prompt opens with the facts (`Competitor "acme-crm" (Acme CRM
 changed.`, then one line per field such as `price: "$39/mo" -> "$29/mo"`), so the echo is still
 informative, but these are not real summaries.
 
-LLM check: pending.
+The mock is the LLM used for this submission: everything was developed and tested against it. No
+real model's output was evaluated, so the prompt has not been tuned on real summaries.
 
 The client speaks plain OpenAI Chat Completions (`model` and `messages` only, a bearer key), so any
 compatible endpoint works. Pass the key through the environment of the shell you start Compose
