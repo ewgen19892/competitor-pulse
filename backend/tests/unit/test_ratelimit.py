@@ -162,3 +162,39 @@ async def test_a_waiter_is_not_released_early_when_the_pause_is_extended():
     clock.on_sleep.append(lambda: limiter.on_rate_limited(5, clock.now()))
     granted = await asyncio.wait_for(limiter.acquire(), timeout=1)
     assert granted >= deadline
+
+
+async def test_spacing_survives_a_429_with_zero_retry_after():
+    limiter, _ = make()
+    first = await limiter.acquire()
+    limiter.on_rate_limited(0, first)
+    second = await limiter.acquire()
+    assert second - first >= 1 / limiter.current_rps - 1e-9
+
+
+async def test_spacing_survives_a_pause_ending_before_a_waiters_slot():
+    class InterruptingClock(FakeClock):
+        """Delivers a 429 `after` seconds into the first sleep."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.interrupt: tuple[float, object] | None = None
+
+        async def sleep(self, seconds: float) -> None:
+            if self.interrupt and self.interrupt[0] < seconds:
+                after, callback = self.interrupt
+                self.interrupt = None
+                self.time += after
+                callback()  # type: ignore[operator]
+                seconds -= after
+            self.time += seconds
+
+    clock = InterruptingClock()
+    limiter = AdaptiveRateLimiter(0.2, clock)
+    first = await limiter.acquire()
+    # The waiter reserves the slot at +5 s; a 1 s pause arrives at +1 s.
+    clock.interrupt = (1.0, lambda: limiter.on_rate_limited(1, first))
+    second = await limiter.acquire()
+    third = await limiter.acquire()
+    assert second - first >= 1 / limiter.current_rps - 1e-9
+    assert third - second >= 1 / limiter.current_rps - 1e-9
