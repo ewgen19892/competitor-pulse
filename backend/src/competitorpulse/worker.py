@@ -1,9 +1,9 @@
-"""The worker process: the loops that talk to the source, run by exactly one worker at a time."""
+"""The worker process: the poller and the summariser, run by exactly one worker at a time."""
 
 import asyncio
 import logging
 import signal
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from typing import Final
 
@@ -15,11 +15,15 @@ from competitorpulse.db.engine import create_engine, create_sessionmaker
 from competitorpulse.polling.poller import Poller
 from competitorpulse.source.client import SourceClient, build_source_http_client
 from competitorpulse.source.ratelimit import AdaptiveRateLimiter
+from competitorpulse.summaries.llm_client import LlmClient, build_llm_http_client
+from competitorpulse.summaries.summarizer import Summarizer
 
 # Not __name__: run with `python -m` that is "__main__", which says nothing in the logs.
 logger = logging.getLogger("competitorpulse.worker")
 
 WORKER_LOCK_KEY: Final = 4012_4002_4001  # arbitrary constant for pg_try_advisory_lock
+# Beyond the LLM timeout, so a call still in flight never loses its row to another claim.
+LEASE_MARGIN_SECONDS: Final = 30.0
 
 
 @asynccontextmanager
@@ -58,15 +62,39 @@ async def worker_lock(
         await connection.close()
 
 
+async def _run_loops(
+    stop: asyncio.Event, *loops: Callable[[asyncio.Event], Awaitable[None]]
+) -> None:
+    """Run the loops together; when any ends or fails, `stop` winds the others down.
+
+    Not a TaskGroup: that would cancel the others mid-work instead of letting them drain.
+    """
+
+    async def until_done(loop: Callable[[asyncio.Event], Awaitable[None]]) -> None:
+        try:
+            await loop(stop)
+        finally:
+            stop.set()
+
+    results = await asyncio.gather(*(until_done(loop) for loop in loops), return_exceptions=True)
+    errors = [result for result in results if isinstance(result, Exception)]
+    if errors:
+        raise ExceptionGroup("worker loops failed", errors)
+
+
 async def run_worker(settings: Settings, stop: asyncio.Event) -> None:
     engine = create_engine(settings.database_url)
     http = build_source_http_client(
         settings.source_base_url, settings.source_timeout_seconds, settings.poll_max_concurrency
     )
+    llm_http = build_llm_http_client(
+        settings.llm_base_url, settings.llm_api_key, settings.llm_timeout_seconds
+    )
     try:
+        sessions = create_sessionmaker(engine)
         summary_wake = asyncio.Event()
         poller = Poller(
-            sessions=create_sessionmaker(engine),
+            sessions=sessions,
             source=SourceClient(http, settings.source_timeout_seconds),
             limiter=AdaptiveRateLimiter(settings.source_max_rps),
             interval_seconds=settings.poll_interval_seconds,
@@ -74,11 +102,21 @@ async def run_worker(settings: Settings, stop: asyncio.Event) -> None:
             max_concurrency=settings.poll_max_concurrency,
             summary_wake=summary_wake,
         )
+        summarizer = Summarizer(
+            sessions=sessions,
+            llm=LlmClient(llm_http, settings.llm_model, settings.llm_timeout_seconds),
+            daily_cap=settings.llm_daily_call_cap,
+            max_attempts=settings.llm_max_attempts,
+            max_concurrency=settings.llm_max_concurrency,
+            max_age_hours=settings.summary_max_age_hours,
+            lease_seconds=settings.llm_timeout_seconds + LEASE_MARGIN_SECONDS,
+            wake=summary_wake,
+        )
         async with worker_lock(engine, stop) as acquired:
             if acquired:
-                async with asyncio.TaskGroup() as loops:
-                    loops.create_task(poller.run(stop))
+                await _run_loops(stop, poller.run, summarizer.run)
     finally:
+        await llm_http.aclose()
         await http.aclose()
         await engine.dispose()
 
