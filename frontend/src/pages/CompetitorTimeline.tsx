@@ -8,6 +8,8 @@ const REFRESH_MS = 5000
 
 // Everything received so far, newest first and contiguous. Polling only adds to the top and
 // "Load older" only to the bottom, so a snapshot that was shown never disappears.
+// A refetch replaces the copies it brings back, so a summary that arrives later is shown;
+// snapshots below the newest page are refreshed only when "Load older" fetches them again.
 interface Timeline {
   snapshots: Snapshot[]
   hasMore: boolean
@@ -17,13 +19,19 @@ function oldestId(snapshots: Snapshot[]): number | undefined {
   return snapshots[snapshots.length - 1]?.id
 }
 
-function addUnseen(known: Snapshot[], incoming: Snapshot[]): Snapshot[] {
-  const seen = new Set(known.map((s) => s.id))
-  return [...known, ...incoming.filter((s) => !seen.has(s.id))].sort((a, b) => b.id - a.id)
+function mergeIncomingWins(known: Snapshot[], incoming: Snapshot[]): Snapshot[] {
+  const byId = new Map(known.map((s) => [s.id, s]))
+  for (const s of incoming) byId.set(s.id, s)
+  return [...byId.values()].sort((a, b) => b.id - a.id)
 }
 
+// Keyed by id so per-competitor UI state, such as a failed "Load older", does not carry over.
 export function CompetitorTimeline() {
   const { id = '' } = useParams()
+  return <TimelinePage key={id} id={id} />
+}
+
+function TimelinePage({ id }: { id: string }) {
   const queryClient = useQueryClient()
   const queryKey = ['snapshots', id]
 
@@ -33,7 +41,8 @@ export function CompetitorTimeline() {
     queryFn: async (): Promise<Timeline> => {
       let fresh = await listSnapshots(id, { limit: PAGE_SIZE })
       const known = queryClient.getQueryData<Timeline>(queryKey)
-      if (!known) return { snapshots: fresh, hasMore: fresh.length >= PAGE_SIZE }
+      // Nothing shown yet: this page starts the timeline, exactly as the first load does.
+      if (!known?.snapshots.length) return { snapshots: fresh, hasMore: fresh.length >= PAGE_SIZE }
       // More than a page arrived since the last poll: walk down until the windows meet.
       const knownNewest = known.snapshots[0]?.id ?? 0
       let last = fresh.length >= PAGE_SIZE ? oldestId(fresh) : undefined
@@ -44,7 +53,7 @@ export function CompetitorTimeline() {
       }
       // Re-read: "Load older" may have finished while we were fetching.
       const current = queryClient.getQueryData<Timeline>(queryKey) ?? known
-      return { snapshots: addUnseen(current.snapshots, fresh), hasMore: current.hasMore }
+      return { snapshots: mergeIncomingWins(current.snapshots, fresh), hasMore: current.hasMore }
     },
   })
 
@@ -55,7 +64,7 @@ export function CompetitorTimeline() {
     },
     onSuccess: (page) =>
       queryClient.setQueryData<Timeline>(queryKey, (current) =>
-        current && { snapshots: addUnseen(current.snapshots, page), hasMore: page.length >= PAGE_SIZE },
+        current && { snapshots: mergeIncomingWins(current.snapshots, page), hasMore: page.length >= PAGE_SIZE },
       ),
   })
 

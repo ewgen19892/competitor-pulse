@@ -5,6 +5,8 @@ import { ApiError, addCompetitor, getStatus, listCompetitors, removeCompetitor }
 import { formatDuration, timeAgo } from '../lib/time'
 
 const REFRESH_MS = 5000
+// A due competitor can wait for the poller's next idle tick before it is claimed; that is not lag.
+const LAG_SHOWN_FROM_SECONDS = 10
 
 const STATUS_LABEL = {
   pending: 'pending',
@@ -43,6 +45,7 @@ export function CompetitorList() {
 
   const id = draft.trim()
   const now = new Date()
+  const lag = status.data?.oldestOverdueSeconds
 
   return (
     <main>
@@ -87,8 +90,8 @@ export function CompetitorList() {
           <p>
             LLM budget today: {status.data.llm.used} / {status.data.llm.cap}
           </p>
-          {status.data.oldestOverdueSeconds !== null && (
-            <p>Polling is behind: the oldest poll is {formatDuration(status.data.oldestOverdueSeconds)} overdue.</p>
+          {lag != null && lag >= LAG_SHOWN_FROM_SECONDS && (
+            <p>Polling is behind: the oldest poll is {formatDuration(lag)} overdue.</p>
           )}
         </footer>
       )}

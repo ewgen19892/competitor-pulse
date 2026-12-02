@@ -139,7 +139,7 @@ A **Snapshot** has `id`, `fetchedAt`, `outcome` (`ok`, `not_found`, `incomplete`
 | `failed` | `llm_timeout` | No summary: the LLM timed out after *N* attempts. |
 | `failed` | `llm_error` | No summary: the LLM failed after *N* attempts. |
 | `failed` | `llm_unusable_output` | No summary: the LLM returned an unusable answer after *N* attempts. |
-| `failed` | `expired` | No summary: the change was not summarised within 24 hours. |
+| `failed` | `expired` | No summary: the change was not summarised in time. |
 
 A `ready` summary is shown as it is: written by the LLM, reused from the same earlier transition,
 or one of two fixed sentences for a listing that disappeared or came back.

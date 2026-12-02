@@ -98,4 +98,46 @@ describe('CompetitorTimeline', () => {
     await screen.findByText('snap 900')
     expect(shownIds()).toEqual([900])
   })
+
+  it('shows a summary that arrives after the snapshot was first shown', async () => {
+    vi.mocked(api.listSnapshots)
+      .mockResolvedValueOnce([snapshot({ id: 7, changed: true, summaryStatus: 'pending', summaryReason: 'queued' })])
+      .mockResolvedValue([snapshot({ id: 7, changed: true, summaryStatus: 'ready', summary: 'Price went up.' })])
+    const { client } = renderTimeline()
+    await screen.findByText('Summary is being generated.')
+
+    await client.refetchQueries({ queryKey: ['snapshots'] })
+
+    expect(await screen.findByText('Price went up.')).toBeInTheDocument()
+    expect(screen.queryByText('Summary is being generated.')).not.toBeInTheDocument()
+  })
+
+  it('does not walk the whole history when a full page arrives after an empty timeline', async () => {
+    const newest = { value: 0 }
+    serve(newest)
+    const { client } = renderTimeline()
+    await screen.findByText('No snapshots yet.')
+
+    newest.value = 450
+    await client.refetchQueries({ queryKey: ['snapshots'] })
+    await screen.findByText('snap 450')
+
+    expect(api.listSnapshots).toHaveBeenCalledTimes(2)
+    expect(shownIds()).toEqual(Array.from({ length: 100 }, (_, i) => 450 - i))
+    expect(screen.getByRole('button', { name: 'Load older' })).toBeInTheDocument()
+  })
+
+  it('drops the "Load older" error when moving to another competitor', async () => {
+    serve({ value: 150 })
+    renderTimeline('/competitors/a')
+    await screen.findByText('snap 150')
+    vi.mocked(api.listSnapshots).mockRejectedValue(new Error('network'))
+    await userEvent.click(screen.getByRole('button', { name: 'Load older' }))
+    await screen.findByText('Could not load older snapshots.')
+
+    serve({ value: 3 })
+    await userEvent.click(screen.getByRole('link', { name: 'go to b' }))
+    await screen.findByText('snap 3')
+    expect(screen.queryByText('Could not load older snapshots.')).not.toBeInTheDocument()
+  })
 })

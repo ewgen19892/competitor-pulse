@@ -31,7 +31,7 @@ export function summaryLine(s: Snapshot): string {
       return `No summary: the LLM ${FAILURE_CAUSE[s.summaryReason]} after ${n} ${n === 1 ? 'attempt' : 'attempts'}.`
     }
     case 'expired':
-      return 'No summary: the change was not summarised within 24 hours.'
+      return 'No summary: the change was not summarised in time.'
     default:
       return 'No summary available.'
   }

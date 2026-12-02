@@ -114,6 +114,21 @@ describe('CompetitorList', () => {
     expect(await screen.findByText('Polling is behind: the oldest poll is 2m overdue.')).toBeInTheDocument()
   })
 
+  it('says polling is behind from 10 seconds of lag', async () => {
+    vi.mocked(api.listCompetitors).mockResolvedValue([])
+    vi.mocked(api.getStatus).mockResolvedValue({ ...status, overdue: 1, oldestOverdueSeconds: 10 })
+    renderList()
+    expect(await screen.findByText('Polling is behind: the oldest poll is 10s overdue.')).toBeInTheDocument()
+  })
+
+  it('stays quiet about a lag below 10 seconds', async () => {
+    vi.mocked(api.listCompetitors).mockResolvedValue([])
+    vi.mocked(api.getStatus).mockResolvedValue({ ...status, overdue: 1, oldestOverdueSeconds: 9.6 })
+    renderList()
+    await screen.findByText('LLM budget today: 12 / 2000')
+    expect(screen.queryByText(/Polling is behind/)).not.toBeInTheDocument()
+  })
+
   it('says when the API cannot be reached', async () => {
     vi.mocked(api.listCompetitors).mockRejectedValue(new Error('network'))
     renderList()

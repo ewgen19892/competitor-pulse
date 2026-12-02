@@ -31,7 +31,7 @@ describe('summaryLine', () => {
     ],
     [
       { summaryStatus: 'failed', summaryReason: 'expired' },
-      'No summary: the change was not summarised within 24 hours.',
+      'No summary: the change was not summarised in time.',
     ],
   ] as const)('explains %o', (partial, sentence) => {
     expect(summaryLine(snapshot(partial))).toBe(sentence)
