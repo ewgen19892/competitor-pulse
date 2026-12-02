@@ -1,5 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router'
 import { ApiError, listSnapshots, type Snapshot } from '../api/client'
 import { SnapshotCard } from '../components/SnapshotCard'
@@ -7,43 +6,60 @@ import { SnapshotCard } from '../components/SnapshotCard'
 const PAGE_SIZE = 100
 const REFRESH_MS = 5000
 
+// Everything received so far, newest first and contiguous. Polling only adds to the top and
+// "Load older" only to the bottom, so a snapshot that was shown never disappears.
+interface Timeline {
+  snapshots: Snapshot[]
+  hasMore: boolean
+}
+
+function oldestId(snapshots: Snapshot[]): number | undefined {
+  return snapshots[snapshots.length - 1]?.id
+}
+
+function addUnseen(known: Snapshot[], incoming: Snapshot[]): Snapshot[] {
+  const seen = new Set(known.map((s) => s.id))
+  return [...known, ...incoming.filter((s) => !seen.has(s.id))].sort((a, b) => b.id - a.id)
+}
+
 export function CompetitorTimeline() {
   const { id = '' } = useParams()
-  // The newest page is polled; older pages are fetched on demand and kept beside it.
-  const [older, setOlder] = useState<Snapshot[]>([])
-  const [lastOlderCount, setLastOlderCount] = useState<number | null>(null)
-  const [loadingOlder, setLoadingOlder] = useState(false)
-  const [olderFailed, setOlderFailed] = useState(false)
+  const queryClient = useQueryClient()
+  const queryKey = ['snapshots', id]
 
-  const newest = useQuery({
-    queryKey: ['snapshots', id],
-    queryFn: () => listSnapshots(id, { limit: PAGE_SIZE }),
+  const timeline = useQuery({
+    queryKey,
     refetchInterval: REFRESH_MS,
+    queryFn: async (): Promise<Timeline> => {
+      let fresh = await listSnapshots(id, { limit: PAGE_SIZE })
+      const known = queryClient.getQueryData<Timeline>(queryKey)
+      if (!known) return { snapshots: fresh, hasMore: fresh.length >= PAGE_SIZE }
+      // More than a page arrived since the last poll: walk down until the windows meet.
+      const knownNewest = known.snapshots[0]?.id ?? 0
+      let last = fresh.length >= PAGE_SIZE ? oldestId(fresh) : undefined
+      while (last !== undefined && last > knownNewest) {
+        const page = await listSnapshots(id, { limit: PAGE_SIZE, before: last })
+        fresh = [...fresh, ...page]
+        last = page.length >= PAGE_SIZE ? oldestId(page) : undefined
+      }
+      // Re-read: "Load older" may have finished while we were fetching.
+      const current = queryClient.getQueryData<Timeline>(queryKey) ?? known
+      return { snapshots: addUnseen(current.snapshots, fresh), hasMore: current.hasMore }
+    },
   })
 
-  const seen = new Set<number>()
-  const snapshots = [...(newest.data ?? []), ...older]
-    .filter((s) => !seen.has(s.id) && seen.add(s.id))
-    .sort((a, b) => b.id - a.id)
-  const hasMore = (lastOlderCount ?? newest.data?.length ?? 0) >= PAGE_SIZE
+  const older = useMutation({
+    mutationFn: async () => {
+      const before = oldestId(queryClient.getQueryData<Timeline>(queryKey)?.snapshots ?? [])
+      return listSnapshots(id, { limit: PAGE_SIZE, before })
+    },
+    onSuccess: (page) =>
+      queryClient.setQueryData<Timeline>(queryKey, (current) =>
+        current && { snapshots: addUnseen(current.snapshots, page), hasMore: page.length >= PAGE_SIZE },
+      ),
+  })
 
-  async function loadOlder() {
-    const last = snapshots[snapshots.length - 1]
-    if (!last) return
-    setLoadingOlder(true)
-    setOlderFailed(false)
-    try {
-      const page = await listSnapshots(id, { limit: PAGE_SIZE, before: last.id })
-      setOlder((prev) => [...prev, ...page])
-      setLastOlderCount(page.length)
-    } catch {
-      setOlderFailed(true)
-    } finally {
-      setLoadingOlder(false)
-    }
-  }
-
-  const notTracked = newest.error instanceof ApiError && newest.error.status === 404
+  const notTracked = timeline.error instanceof ApiError && timeline.error.status === 404
 
   return (
     <main>
@@ -56,15 +72,13 @@ export function CompetitorTimeline() {
         <p>This competitor is not tracked.</p>
       ) : (
         <>
-          {newest.isError && <p role="alert" className="error">Could not reach the API.</p>}
-          {newest.isPending && !newest.isError && <p>Loading…</p>}
-          {newest.data?.length === 0 && <p>No snapshots yet.</p>}
-          {snapshots.map((s) => (
-            <SnapshotCard key={s.id} snapshot={s} />
-          ))}
-          {olderFailed && <p role="alert" className="error">Could not load older snapshots.</p>}
-          {newest.data && hasMore && (
-            <button type="button" onClick={loadOlder} disabled={loadingOlder}>
+          {timeline.isError && <p role="alert" className="error">Could not reach the API.</p>}
+          {timeline.isPending && !timeline.isError && <p>Loading…</p>}
+          {timeline.data?.snapshots.length === 0 && <p>No snapshots yet.</p>}
+          {timeline.data?.snapshots.map((s) => <SnapshotCard key={s.id} snapshot={s} />)}
+          {older.isError && <p role="alert" className="error">Could not load older snapshots.</p>}
+          {timeline.data?.hasMore && (
+            <button type="button" onClick={() => older.mutate()} disabled={older.isPending}>
               Load older
             </button>
           )}
