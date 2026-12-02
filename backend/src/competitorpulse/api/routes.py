@@ -1,5 +1,6 @@
 """Endpoints. They only read and write PostgreSQL; polling and summaries belong to the worker."""
 
+import re
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from typing import Annotated, Any, Final
@@ -12,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from competitorpulse.api.schemas import (
+    COMPETITOR_ID_PATTERN,
     CompetitorIn,
     CompetitorOut,
     ErrorOut,
@@ -29,6 +31,9 @@ from competitorpulse.types import FRONT_OF_QUEUE
 
 # 90 days at the production interval is about 8,600 polls, so the default is the whole history.
 MAX_SNAPSHOTS: Final = 10_000
+# Snapshot ids are bigint; a larger cursor would be a database error instead of a 422.
+MAX_SNAPSHOT_ID: Final = 2**63 - 1
+_COMPETITOR_ID: Final = re.compile(COMPETITOR_ID_PATTERN)
 
 router = APIRouter(prefix="/api")
 
@@ -44,8 +49,19 @@ def _settings(request: Request) -> Settings:
     return settings
 
 
+def _tracked_id(id: str) -> str:
+    """The path id, or 404 before any query: an id the pattern rejects can never be tracked.
+
+    It also keeps values the database refuses, such as a NUL byte, away from it.
+    """
+    if _COMPETITOR_ID.fullmatch(id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"{id!r} is not tracked")
+    return id
+
+
 SessionDep = Annotated[AsyncSession, Depends(_session)]
 SettingsDep = Annotated[Settings, Depends(_settings)]
+PathIdDep = Annotated[str, Depends(_tracked_id)]
 
 
 def _error(description: str) -> dict[str, Any]:
@@ -127,7 +143,7 @@ async def add_competitor(body: CompetitorIn, session: SessionDep) -> CompetitorO
     status_code=status.HTTP_204_NO_CONTENT,
     responses={status.HTTP_404_NOT_FOUND: _error("The competitor is not tracked.")},
 )
-async def remove_competitor(id: str, session: SessionDep) -> None:
+async def remove_competitor(id: PathIdDep, session: SessionDep) -> None:
     """Hide the competitor and stop polling it; its history stays for a later restore."""
     async with session.begin():
         removed = (
@@ -148,11 +164,11 @@ async def remove_competitor(id: str, session: SessionDep) -> None:
     responses={status.HTTP_404_NOT_FOUND: _error("The competitor is not tracked.")},
 )
 async def list_snapshots(
-    id: str,
+    id: PathIdDep,
     session: SessionDep,
     limit: Annotated[int, Query(ge=1, le=MAX_SNAPSHOTS)] = MAX_SNAPSHOTS,
     before: Annotated[
-        int | None, Query(gt=0, description="Id of the last snapshot received.")
+        int | None, Query(gt=0, le=MAX_SNAPSHOT_ID, description="Id of the last snapshot received.")
     ] = None,
 ) -> list[SnapshotOut]:
     tracked = await session.scalar(

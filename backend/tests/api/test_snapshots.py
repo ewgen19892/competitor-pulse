@@ -216,7 +216,7 @@ async def test_bad_limit_is_422(
     assert "detail" in response.json()
 
 
-@pytest.mark.parametrize("before", [0, -5, "x"])
+@pytest.mark.parametrize("before", [0, -5, "x", 2**63, 10**30])
 async def test_bad_before_is_422(
     client: AsyncClient, sessions: async_sessionmaker[AsyncSession], before: int | str
 ) -> None:

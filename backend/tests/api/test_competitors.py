@@ -252,3 +252,17 @@ async def test_changed_last_24h_boundary(
     changed_at = {item["id"]: item["lastChangedAt"] for item in items}
     assert changed_at["never"] is None
     assert changed_at["recent"].endswith("Z")
+
+
+# Ids that the pattern rejects can never be tracked; they must not reach the database either.
+@pytest.mark.parametrize("path_id", ["a%00b", "-abc", "a%20b", "abc%0A", "x" * 65, "%C3%BCn"])
+@pytest.mark.parametrize(
+    ("method", "suffix"), [("DELETE", ""), ("GET", "/snapshots")], ids=["delete", "snapshots"]
+)
+async def test_never_valid_path_id_is_404(
+    client: AsyncClient, method: str, suffix: str, path_id: str
+) -> None:
+    response = await client.request(method, f"/api/competitors/{path_id}{suffix}")
+
+    assert response.status_code == 404
+    assert "detail" in response.json()
