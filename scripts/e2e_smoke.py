@@ -307,13 +307,15 @@ class Smoke:
 
         def polls_during_call() -> tuple[bool, Any]:
             items = self.snapshots()
-            snapshot = find(items, changed["id"])
-            if not in_flight(snapshot):
+            # Polls first: a second poll recorded as the call ends still counts.
+            if len(self.newer(items)) >= 2:
+                return True, items
+            if not in_flight(find(items, changed["id"])):
                 raise CheckFailed(
                     f"the call ended after {len(self.newer(items))} poll(s) instead of 2:"
                     f" {shown(items)}"
                 )
-            return len(self.newer(items)) >= 2, items
+            return False, items
 
         # The end of the call fails the probe; the deadline is only a backstop.
         items = wait_for("two polls during the slow call", polls_during_call, 2 * SLOW_CALL_SECONDS)
