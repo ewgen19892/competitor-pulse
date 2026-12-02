@@ -58,9 +58,10 @@ curl -X POST localhost:8000/api/competitors -H 'Content-Type: application/json' 
 ```
 
 `zzz-typo` shows `not found`; the others get a first snapshot, then "No change since the previous
-snapshot." although the raw response differs. Watch the timeline in the UI
-(http://localhost:3000/competitors/acme-crm). Each step shows up on the next poll, within about 30
-seconds; run the rows in order and wait for each to appear before running the next:
+snapshot." although the raw response differs. Watch the timelines in the UI
+(http://localhost:3000/competitors/acme-crm, and `ferry-pay` for the third row). Each step shows up
+on the next poll, within about 30 seconds; run the rows in order and wait for each to appear before
+running the next:
 
 | To see | Run | What appears |
 | --- | --- | --- |
@@ -153,8 +154,8 @@ LLM_BASE_URL=http://host.docker.internal:4001/v1 docker compose up -d db migrate
 ## Pointing at another source
 
 Set `SOURCE_BASE_URL`. From inside the containers the host machine is `host.docker.internal`
-(also on Linux). A source on the host's
-port 4002 collides with the bundled one, so leave that out or move its port:
+(also on Linux). A source on the host's port 4002 collides with the bundled one, so leave that out
+or move its port:
 
 ```bash
 SOURCE_BASE_URL=http://host.docker.internal:4002 docker compose up -d db migrate api worker web mock-llm
