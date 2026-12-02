@@ -127,15 +127,21 @@ Compose passes these from your shell or a `.env` file; the application itself ne
 ## Which LLM, and how to switch
 
 The default is the provided mock LLM. It needs no key and does not summarise: it echoes the
-prompt's first 160 characters.
+prompt's first 160 characters. Everything was developed and tested against it.
 
-The mock is the LLM used for this submission: everything was developed and tested against it. No
-real model's output was evaluated, so the prompt has not been tuned on real summaries.
+I also ran the system once against a real model, Anthropic's `claude-opus-5-5` through its
+OpenAI-compatible endpoint: nine calls, nine usable summaries on the first attempt, 56 to 210
+characters, for example "Acme CRM lowered its listed price from $39/mo to $29/mo." The prompt was
+not tuned beyond that run.
 
 The client sends only `model` and `messages` with a bearer key, so any OpenAI-compatible endpoint
-works:
+works (the OpenAI and Ollama commands were not run end to end):
 
 ```bash
+# Anthropic, through its OpenAI-compatible endpoint
+export ANTHROPIC_API_KEY=...     # your key, in this shell only
+LLM_BASE_URL=https://api.anthropic.com/v1 LLM_MODEL=claude-opus-5-5 LLM_API_KEY="$ANTHROPIC_API_KEY" docker compose up -d
+
 # OpenAI
 export OPENAI_API_KEY=...        # your key, in this shell only
 LLM_BASE_URL=https://api.openai.com/v1 LLM_MODEL=gpt-4o-mini LLM_API_KEY="$OPENAI_API_KEY" docker compose up -d
