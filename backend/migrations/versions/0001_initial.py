@@ -171,6 +171,13 @@ def upgrade() -> None:
         postgresql_where=sa.text("summary_status = 'pending'"),
     )
     op.create_index(
+        op.f("ix_snapshots_id_summary_next_attempt_at"),
+        "snapshots",
+        ["id", "summary_next_attempt_at"],
+        unique=False,
+        postgresql_where=sa.text("summary_status = 'pending'"),
+    )
+    op.create_index(
         op.f("ix_snapshots_competitor_id_prev_version_id_version_id"),
         "snapshots",
         ["competitor_id", "prev_version_id", "version_id"],

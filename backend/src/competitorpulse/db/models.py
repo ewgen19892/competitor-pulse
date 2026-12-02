@@ -136,6 +136,15 @@ class Snapshot(Base):
             "summary_next_attempt_at",
             postgresql_where=text("summary_status = 'pending'"),
         ),
+        # The claim takes the newest due pending row. Walking this backwards visits only pending
+        # rows instead of the whole primary key, and the due time in the key lets the walk skip
+        # rows that are not due yet without fetching them from the table.
+        Index(
+            None,
+            "id",
+            "summary_next_attempt_at",
+            postgresql_where=text("summary_status = 'pending'"),
+        ),
         Index(
             None,
             "competitor_id",
