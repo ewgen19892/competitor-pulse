@@ -274,6 +274,7 @@ independent reviewer per task, and context7 for current library documentation.
 
 Where I overrode the AI:
 
+- It recommended TypeScript for the backend, the assignment's stated preference. I chose Python.
 - It recommended a hard delete on "remove". I chose a soft delete, so that history survives a
   re-add (D10).
 - It suggested not adding an index for the summariser's queue. I asked for one and, after it was
