@@ -16,7 +16,8 @@ from competitorpulse.polling.poller import Poller
 from competitorpulse.source.client import SourceClient, build_source_http_client
 from competitorpulse.source.ratelimit import AdaptiveRateLimiter
 
-logger = logging.getLogger(__name__)
+# Not __name__: run with `python -m` that is "__main__", which says nothing in the logs.
+logger = logging.getLogger("competitorpulse.worker")
 
 WORKER_LOCK_KEY: Final = 4012_4002_4001  # arbitrary constant for pg_try_advisory_lock
 

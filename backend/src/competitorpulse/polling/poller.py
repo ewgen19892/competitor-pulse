@@ -87,17 +87,26 @@ class Poller:
             await _sleep_unless_stopped(stop, self.IDLE_SECONDS)
             return
 
+        # Slot first: a grant taken while every slot is busy would go stale, and the request
+        # behind it would then start right next to the following one.
+        if await _unless_stopped(stop, self._slots.acquire()) is None:
+            await self._give_back(claim)
+            return
         started_at = await _unless_stopped(stop, self._limiter.acquire())
-        if started_at is None or await _unless_stopped(stop, self._slots.acquire()) is None:
-            # Shutting down before the fetch began: the claim must not cost a whole interval.
-            try:
-                await restore_due(self._sessions, claim)
-            except Exception:
-                logger.exception("Restoring the due time of %s failed", claim.competitor_id)
+        if started_at is None:
+            self._slots.release()
+            await self._give_back(claim)
             return
         poll = asyncio.create_task(self._poll(claim, started_at))
         self._polls.add(poll)
         poll.add_done_callback(self._polls.discard)
+
+    async def _give_back(self, claim: Claim) -> None:
+        """Shutting down before the fetch began: the claim must not cost a whole interval."""
+        try:
+            await restore_due(self._sessions, claim)
+        except Exception:
+            logger.exception("Restoring the due time of %s failed", claim.competitor_id)
 
     async def _poll(self, claim: Claim, started_at: float) -> None:
         competitor_id = claim.competitor_id

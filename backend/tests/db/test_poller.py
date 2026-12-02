@@ -1,6 +1,9 @@
 import asyncio
+import itertools
 import logging
-from collections.abc import Awaitable, Callable
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -49,12 +52,14 @@ class FakeSource:
         self._delay = delay
         self._on_fetch = on_fetch
         self.calls: list[str] = []
+        self.start_times: list[float] = []
         self.started = asyncio.Event()
         self.in_flight = 0
         self.max_in_flight = 0
 
     async def fetch(self, competitor_id: str) -> FetchResult:
         self.calls.append(competitor_id)
+        self.start_times.append(time.monotonic())
         self.started.set()
         if self._on_fetch is not None:
             self._on_fetch(competitor_id)
@@ -152,10 +157,19 @@ async def eventually(condition: Callable[[], Awaitable[bool]]) -> None:
             await asyncio.sleep(0.01)
 
 
-async def stop_and_join(stop: asyncio.Event, run: asyncio.Task[None]) -> None:
-    stop.set()
-    async with asyncio.timeout(TIMEOUT):
-        await run
+@asynccontextmanager
+async def running(poller: Poller, stop: asyncio.Event) -> AsyncIterator[asyncio.Task[None]]:
+    """Run the loop for the body, then stop it and wait for it, however the body ended.
+
+    A timeout cancels the awaited loop, so a failing test cannot leave it polling into the next.
+    """
+    run = asyncio.create_task(poller.run(stop))
+    try:
+        yield run
+    finally:
+        stop.set()
+        async with asyncio.timeout(TIMEOUT):
+            await run
 
 
 async def test_due_competitor_is_polled_and_recorded(
@@ -166,9 +180,8 @@ async def test_due_competitor_is_polled_and_recorded(
     poller, _, _ = make_poller(sessions, source)
     stop = asyncio.Event()
 
-    run = asyncio.create_task(poller.run(stop))
-    await eventually(lambda: _has_snapshots(sessions, 1))
-    await stop_and_join(stop, run)
+    async with running(poller, stop):
+        await eventually(lambda: _has_snapshots(sessions, 1))
 
     [snapshot] = await snapshots(sessions)
     assert snapshot.competitor_id == "acme"
@@ -213,9 +226,8 @@ async def test_fetch_exception_does_not_stop_the_loop(
     stop = asyncio.Event()
 
     with caplog.at_level(logging.INFO):
-        run = asyncio.create_task(poller.run(stop))
-        await eventually(lambda: _has_snapshots(sessions, 1))
-        await stop_and_join(stop, run)
+        async with running(poller, stop):
+            await eventually(lambda: _has_snapshots(sessions, 1))
 
     assert source.calls == ["broken", "healthy"]
     assert [s.competitor_id for s in await snapshots(sessions)] == ["healthy"]
@@ -237,9 +249,8 @@ async def test_claim_error_is_survived(
     stop = asyncio.Event()
 
     with caplog.at_level(logging.INFO):
-        run = asyncio.create_task(poller.run(stop))
-        await eventually(lambda: _has_snapshots(sessions, 1))
-        await stop_and_join(stop, run)
+        async with running(poller, stop):
+            await eventually(lambda: _has_snapshots(sessions, 1))
 
     assert flaky.failures == 0
     assert [s.outcome for s in await snapshots(sessions)] == ["ok"]
@@ -257,16 +268,15 @@ async def test_removal_mid_flight_discards_the_result(
     poller, _, _ = make_poller(sessions, source)
     stop = asyncio.Event()
 
-    run = asyncio.create_task(poller.run(stop))
-    async with asyncio.timeout(TIMEOUT):
-        await source.started.wait()
-    async with sessions.begin() as session:
-        await session.execute(
-            update(Competitor).where(Competitor.id == "acme").values(removed_at=func.now())
-        )
-    stop.set()
-    gate.set()
-    await stop_and_join(stop, run)
+    async with running(poller, stop):
+        async with asyncio.timeout(TIMEOUT):
+            await source.started.wait()
+        async with sessions.begin() as session:
+            await session.execute(
+                update(Competitor).where(Competitor.id == "acme").values(removed_at=func.now())
+            )
+        stop.set()
+        gate.set()
 
     assert source.calls == ["acme"]
     assert await snapshots(sessions) == []
@@ -295,10 +305,9 @@ async def test_pending_summary_wakes_the_summariser(
     poller, _, summary_wake = make_poller(sessions, source)
     stop = asyncio.Event()
 
-    run = asyncio.create_task(poller.run(stop))
-    async with asyncio.timeout(TIMEOUT):
-        await summary_wake.wait()
-    await stop_and_join(stop, run)
+    async with running(poller, stop):
+        async with asyncio.timeout(TIMEOUT):
+            await summary_wake.wait()
 
     latest = (await snapshots(sessions))[-1]
     assert latest.changed
@@ -312,9 +321,8 @@ async def test_concurrency_is_bounded(sessions: async_sessionmaker[AsyncSession]
     poller, _, _ = make_poller(sessions, source, max_concurrency=2)
     stop = asyncio.Event()
 
-    run = asyncio.create_task(poller.run(stop))
-    await eventually(lambda: _has_snapshots(sessions, 5))
-    await stop_and_join(stop, run)
+    async with running(poller, stop):
+        await eventually(lambda: _has_snapshots(sessions, 5))
 
     assert sorted(source.calls) == [f"c{index}" for index in range(5)]
     assert source.max_in_flight == 2
@@ -329,14 +337,13 @@ async def test_stop_waits_for_polls_in_flight(
     poller, _, _ = make_poller(sessions, source)
     stop = asyncio.Event()
 
-    run = asyncio.create_task(poller.run(stop))
-    async with asyncio.timeout(TIMEOUT):
-        await source.started.wait()
-    stop.set()
-    await asyncio.sleep(0.05)
-    assert not run.done()
-    gate.set()
-    await stop_and_join(stop, run)
+    async with running(poller, stop) as run:
+        async with asyncio.timeout(TIMEOUT):
+            await source.started.wait()
+        stop.set()
+        await asyncio.sleep(0.05)
+        assert not run.done()
+        gate.set()
 
     assert [s.outcome for s in await snapshots(sessions)] == ["ok"]
 
@@ -350,10 +357,9 @@ async def test_stop_cancels_polls_that_outlast_the_grace_period(
     poller, _, _ = make_poller(sessions, source)
     stop = asyncio.Event()
 
-    run = asyncio.create_task(poller.run(stop))
-    async with asyncio.timeout(TIMEOUT):
-        await source.started.wait()
-    await stop_and_join(stop, run)
+    async with running(poller, stop):
+        async with asyncio.timeout(TIMEOUT):
+            await source.started.wait()
 
     assert source.in_flight == 0
     assert await snapshots(sessions) == []
@@ -371,12 +377,11 @@ async def test_stop_while_waiting_for_a_slot_restores_the_due_time(
     poller, _, _ = make_poller(sessions, source, max_concurrency=1)
     stop = asyncio.Event()
 
-    run = asyncio.create_task(poller.run(stop))
-    # "b" is claimed once its due time moves; the only slot is still taken by "a".
-    await eventually(lambda: _was_claimed(sessions, "b", due))
-    stop.set()
-    gate.set()
-    await stop_and_join(stop, run)
+    async with running(poller, stop):
+        # "b" is claimed once its due time moves; the only slot is still taken by "a".
+        await eventually(lambda: _was_claimed(sessions, "b", due))
+        stop.set()
+        gate.set()
 
     assert source.calls == ["a"]
     assert await next_poll_at(sessions, "b") == due
@@ -386,3 +391,50 @@ async def _was_claimed(
     sessions: async_sessionmaker[AsyncSession], competitor_id: str, due: datetime
 ) -> bool:
     return await next_poll_at(sessions, competitor_id) != due
+
+
+async def test_request_starts_stay_paced_while_slots_are_busy(
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    now = await db_now(sessions)
+    for index in range(4):
+        await add(sessions, f"c{index}", now - timedelta(minutes=10 - index))
+    gate = asyncio.Event()
+    source = FakeSource(gate=gate)
+    poller, limiter, _ = make_poller(sessions, source, max_rps=10, max_concurrency=2)
+    stop = asyncio.Event()
+
+    async with running(poller, stop):
+        await eventually(lambda: _started(source, 2))
+        # Long enough for a limiter grant to come due while both slots are still taken.
+        await asyncio.sleep(0.3)
+        gate.set()
+        await eventually(lambda: _has_snapshots(sessions, 4))
+
+    assert source.calls == ["c0", "c1", "c2", "c3"]
+    spacing = 1 / limiter.current_rps
+    gaps = [later - earlier for earlier, later in itertools.pairwise(source.start_times)]
+    assert min(gaps) >= spacing * 0.8, gaps
+
+
+async def _started(source: FakeSource, count: int) -> bool:
+    return len(source.calls) >= count
+
+
+async def test_stop_while_waiting_for_the_limiter_restores_the_due_time(
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    now = await db_now(sessions)
+    due = now - timedelta(minutes=1)
+    await add(sessions, "a", now - timedelta(minutes=10))
+    await add(sessions, "b", due)
+    source = FakeSource()
+    # Two seconds between grants: "b" holds a slot and waits for the limiter when stop arrives.
+    poller, _, _ = make_poller(sessions, source, max_rps=0.5)
+    stop = asyncio.Event()
+
+    async with running(poller, stop):
+        await eventually(lambda: _was_claimed(sessions, "b", due))
+
+    assert source.calls == ["a"]
+    assert await next_poll_at(sessions, "b") == due
