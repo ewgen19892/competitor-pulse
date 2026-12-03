@@ -3,6 +3,7 @@ import { BrowserRouter, Route, Routes } from 'react-router'
 import { ApiError } from './api/client'
 import { CompetitorList } from './pages/CompetitorList'
 import { CompetitorTimeline } from './pages/CompetitorTimeline'
+import { NotFound } from './pages/NotFound'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -20,6 +21,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<CompetitorList />} />
           <Route path="/competitors/:id" element={<CompetitorTimeline />} />
+          <Route path="*" element={<NotFound />} />
         </Routes>
       </BrowserRouter>
     </QueryClientProvider>
