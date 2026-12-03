@@ -75,9 +75,11 @@ export function CompetitorList() {
       <ul className="competitors">
         {competitors.data?.map((c) => (
           <li key={c.id} data-testid={`row-${c.id}`}>
-            <Link to={`/competitors/${encodeURIComponent(c.id)}`}>{c.id}</Link>{' '}
-            <span className={`status status-${c.status}`}>{STATUS_LABEL[c.status]}</span>
-            {c.changedLast24h && c.lastChangedAt && <div>changed {timeAgo(c.lastChangedAt, now)}</div>}
+            <div>
+              <Link to={`/competitors/${encodeURIComponent(c.id)}`}>{c.id}</Link>{' '}
+              <span className={`status status-${c.status}`}>{STATUS_LABEL[c.status]}</span>
+              {c.changedLast24h && c.lastChangedAt && <div>changed {timeAgo(c.lastChangedAt, now)}</div>}
+            </div>
             <button type="button" onClick={() => remove.mutate(c.id)}>
               Remove
             </button>
